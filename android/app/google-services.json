@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "593055136688",
+    "project_id": "chirkut-51b46",
+    "storage_bucket": "chirkut-51b46.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:593055136688:android:121f8e555d55d6ab067475",
+        "android_client_info": {
+          "package_name": "com.chirkut.chirkut"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCPbAEBGgFxeRSGrSRb9mTa5hAcRPbmkFw"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
