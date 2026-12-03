@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../../../../core/constants/app_constants.dart';
 import '../../../../core/services/media_upload_service.dart';
+import '../../../../core/services/push_service.dart';
 import '../../domain/chat_helpers.dart';
 import '../../domain/entities/conversation.dart';
 import '../../domain/entities/message.dart';
@@ -12,8 +14,9 @@ import '../../domain/repositories/chat_repository.dart';
 class FirestoreChatRepository implements ChatRepository {
   final FirebaseFirestore _firestore;
   final MediaUploadService _mediaUploads;
+  final PushService _push;
 
-  FirestoreChatRepository(this._firestore, this._mediaUploads);
+  FirestoreChatRepository(this._firestore, this._mediaUploads, this._push);
 
   CollectionReference<Map<String, dynamic>> get _conversations =>
       _firestore.collection('conversations');
@@ -29,16 +32,16 @@ class FirestoreChatRepository implements ChatRepository {
         .where('memberIds', arrayContains: uid)
         .snapshots()
         .map((snapshot) {
-      final list = snapshot.docs
-          .map((doc) => Conversation.fromMap(doc.id, doc.data()))
-          .toList();
-      list.sort((a, b) {
-        final aTime = a.lastMessageAt ?? a.createdAt;
-        final bTime = b.lastMessageAt ?? b.createdAt;
-        return bTime.compareTo(aTime);
-      });
-      return list;
-    });
+          final list = snapshot.docs
+              .map((doc) => Conversation.fromMap(doc.id, doc.data()))
+              .toList();
+          list.sort((a, b) {
+            final aTime = a.lastMessageAt ?? a.createdAt;
+            final bTime = b.lastMessageAt ?? b.createdAt;
+            return bTime.compareTo(aTime);
+          });
+          return list;
+        });
   }
 
   @override
@@ -110,11 +113,9 @@ class FirestoreChatRepository implements ChatRepository {
   }
 
   /// Writes the message and updates the conversation summary (last
-  /// message + unread counts) in one transaction.
-  Future<void> _postMessage(
-    Conversation conversation,
-    Message message,
-  ) async {
+  /// message + unread counts) in one transaction, then notifies the
+  /// other members by push (best-effort, fire-and-forget).
+  Future<void> _postMessage(Conversation conversation, Message message) async {
     final conversationRef = _conversations.doc(conversation.id);
     final messageRef = _messages(conversation.id).doc();
     final messageMap = message.toMap()
@@ -138,6 +139,25 @@ class FirestoreChatRepository implements ChatRepository {
         ),
       });
     });
+
+    final preview = messagePreview(message);
+    unawaited(
+      _push.sendMessageNotification(
+        recipientUids: conversation.memberIds
+            .where((uid) => uid != message.senderId)
+            .toList(),
+        title: conversation.isGroup
+            ? (conversation.name ?? 'Group')
+            : message.senderName,
+        body: conversation.isGroup
+            ? '${message.senderName}: $preview'
+            : preview,
+        data: <String, String>{
+          'type': 'chat_message',
+          'conversationId': conversation.id,
+        },
+      ),
+    );
   }
 
   @override
@@ -146,6 +166,7 @@ class FirestoreChatRepository implements ChatRepository {
     required String senderId,
     required String senderName,
     required String text,
+    ReplyInfo? reply,
   }) {
     return _postMessage(
       conversation,
@@ -155,6 +176,9 @@ class FirestoreChatRepository implements ChatRepository {
         senderName: senderName,
         type: MessageType.text,
         text: text.trim(),
+        replyToId: reply?.replyToId,
+        replyToSenderName: reply?.replyToSenderName,
+        replyToPreview: reply?.replyToPreview,
         createdAt: DateTime.now(),
       ),
     );
@@ -163,10 +187,7 @@ class FirestoreChatRepository implements ChatRepository {
   /// Upload [file] to Cloudinary (grouped under the conversation's
   /// folder) and return the hosted URL stored on the message.
   Future<String> _uploadMedia(String conversationId, File file) {
-    return _mediaUploads.upload(
-      file,
-      folder: 'chat_media/$conversationId',
-    );
+    return _mediaUploads.upload(file, folder: 'chat_media/$conversationId');
   }
 
   @override
@@ -175,6 +196,7 @@ class FirestoreChatRepository implements ChatRepository {
     required String senderId,
     required String senderName,
     required File file,
+    ReplyInfo? reply,
   }) async {
     final url = await _uploadMedia(conversation.id, file);
     await _postMessage(
@@ -185,6 +207,9 @@ class FirestoreChatRepository implements ChatRepository {
         senderName: senderName,
         type: MessageType.image,
         mediaUrl: url,
+        replyToId: reply?.replyToId,
+        replyToSenderName: reply?.replyToSenderName,
+        replyToPreview: reply?.replyToPreview,
         createdAt: DateTime.now(),
       ),
     );
@@ -197,6 +222,7 @@ class FirestoreChatRepository implements ChatRepository {
     required String senderName,
     required File file,
     required int durationMs,
+    ReplyInfo? reply,
   }) async {
     final url = await _uploadMedia(conversation.id, file);
     await _postMessage(
@@ -208,9 +234,53 @@ class FirestoreChatRepository implements ChatRepository {
         type: MessageType.voice,
         mediaUrl: url,
         durationMs: durationMs,
+        replyToId: reply?.replyToId,
+        replyToSenderName: reply?.replyToSenderName,
+        replyToPreview: reply?.replyToPreview,
         createdAt: DateTime.now(),
       ),
     );
+  }
+
+  @override
+  Future<void> sendGif({
+    required Conversation conversation,
+    required String senderId,
+    required String senderName,
+    required String gifUrl,
+    ReplyInfo? reply,
+  }) {
+    return _postMessage(
+      conversation,
+      Message(
+        id: '',
+        senderId: senderId,
+        senderName: senderName,
+        type: MessageType.gif,
+        mediaUrl: gifUrl,
+        replyToId: reply?.replyToId,
+        replyToSenderName: reply?.replyToSenderName,
+        replyToPreview: reply?.replyToPreview,
+        createdAt: DateTime.now(),
+      ),
+    );
+  }
+
+  @override
+  Future<void> toggleReaction(
+    String conversationId,
+    String messageId,
+    String uid,
+    String emoji,
+  ) async {
+    final ref = _messages(conversationId).doc(messageId);
+    final snapshot = await ref.get();
+    final data = snapshot.data();
+    if (data == null) return;
+    final current = Message.fromMap(snapshot.id, data).reactions[uid];
+    await ref.update(<String, dynamic>{
+      'reactions.$uid': current == emoji ? FieldValue.delete() : emoji,
+    });
   }
 
   @override
@@ -264,12 +334,10 @@ class FirestoreChatRepository implements ChatRepository {
 
   @override
   Future<void> deleteMessage(String conversationId, Message message) {
-    return _messages(conversationId).doc(message.id).update(
-      <String, dynamic>{
-        'isDeleted': true,
-        'text': '',
-        'mediaUrl': null,
-      },
-    );
+    return _messages(conversationId).doc(message.id).update(<String, dynamic>{
+      'isDeleted': true,
+      'text': '',
+      'mediaUrl': null,
+    });
   }
 }

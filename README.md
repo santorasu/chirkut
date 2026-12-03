@@ -31,7 +31,10 @@ A personal messaging app for **1-1 and group chat**, **photos**, **voice clips**
 | **User Directory** | Prefix search across user names and emails; tap any person to open or start a 1-1 conversation. |
 | **1-1 Chat** | Deterministic conversation ID (`direct_<smallerUid>_<largerUid>`) so both devices always resolve the exact same chat. |
 | **Group Chat** | Create groups with custom names and selected members; dedicated group info screen with member presence & creator badge. |
-| **Rich Messages** | Text messages, gallery photos (fullscreen viewer with zoom), and in-app `.m4a` voice recording with inline playback progress. |
+| **Rich Messages** | Text messages, gallery photos (fullscreen viewer with zoom), GIFs (Tenor search), emoji picker, and in-app `.m4a` voice recording with inline playback progress. |
+| **Replies & Reactions** | Long-press any message to reply with a quoted preview or react (❤️ 😂 😮 👍 🙏 😢); reactions render as chips on the bubble and toggle per user. |
+| **Push Notifications** | FCM registration per device (`users/{uid}.fcmTokens`), local notifications in the foreground, client-side sending via the FCM HTTP v1 API — see [Push notifications](#push-notifications). |
+| **Navigation** | Bottom navigation with **Chats** (plus an "Online now" strip), **People** (directory) and **Settings** tabs. |
 | **Ticks & Unread** | 1-1 status ticks (`✓` sent → `✓✓` delivered → `✓✓` blue read), date separators, and per-member unread count badges. |
 | **Soft Delete** | Long-press your own message to soft-delete it (`"This message was deleted"`). |
 | **1-1 Calls** | Peer-to-peer **audio and video** calls via WebRTC + Firestore signaling, incoming call overlay, mute, speaker toggle, camera flip, and call timer. |
@@ -276,9 +279,41 @@ service cloud.firestore {
 
 ---
 
+## Push notifications
+
+Chirkut uses FCM for message notifications, without any paid backend:
+
+- **Receiving** works out of the box. On login the app asks for the
+  notification permission, registers the device with FCM, and stores the
+  registration id on `users/{uid}.fcmTokens`. Foreground messages pop up
+  as local notifications; background/terminated delivery is handled by
+  FCM itself. Logging out removes the device's id again.
+- **Sending** is done by the *sender's app* after a message is saved,
+  through the FCM HTTP v1 API. That API needs a service-account key —
+  and this repo is public, so the key must **never** be committed.
+  Sending activates only when the key file exists locally:
+
+  1. Firebase Console → project `chirkut-51b46` → Project settings →
+     Service accounts → **Generate new private key** (downloads a JSON).
+  2. Save that file as `assets/fcm_service_account.json` in this repo
+     (it is already in `.gitignore` — check `git status` stays clean).
+  3. Rebuild the app. No code or pubspec change is needed: the whole
+     `assets/` folder is bundled, and `PushService` loads the key at
+     runtime and skips sending silently when the file is absent.
+     `assets/fcm_service_account.example.json` shows the expected shape.
+
+  Without the key, everything else — including receiving pushes sent
+  from a build that has one — works exactly the same.
+
+**GIF search** uses the free Tenor API. Paste a key into
+`lib/core/config/gif_config.dart` (`tenorApiKey`); while it is empty,
+the GIF picker shows a short note instead of results.
+
+---
+
 ## Known Limitations
 
-- **In-app notifications only:** Background push notifications (FCM via Cloud Functions) require the Firebase Blaze plan. Messages and incoming calls arrive in real time while the app is open.
+- **Client-sent push:** Notification *sending* happens from the sender's app (see [Push notifications](#push-notifications)) rather than a server, so it only runs while the sender's app is alive, and only from builds that carry the service-account key. Incoming calls still only ring while the app is open.
 - **Group audio calls cap at 6 participants:** Group calls use a P2P WebRTC mesh (`O(n²)` peer connections); scaling beyond ~6 participants requires an SFU (e.g., LiveKit).
 - **STUN only (no TURN relay):** Calls use Google's public STUN servers (`stun.l.google.com:19302`). Strict symmetric NATs on some carrier or corporate networks may require a TURN server.
 - **Public Cloudinary URLs:** Unsigned uploads return public `secure_url` links, and soft-deleting a message does not delete the media file from Cloudinary.
@@ -292,7 +327,7 @@ service cloud.firestore {
 ```bash
 flutter pub get
 flutter analyze   # No issues found!
-flutter test      # 31 unit tests (models, chat helpers, formatters, Cloudinary service)
+flutter test      # 38 unit tests (models, chat helpers, formatters, Cloudinary service)
 ```
 
 ### Test Suite Overview

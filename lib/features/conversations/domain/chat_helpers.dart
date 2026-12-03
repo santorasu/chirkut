@@ -37,8 +37,26 @@ String messagePreview(Message message) {
   if (message.isDeleted) return 'This message was deleted';
   return switch (message.type) {
     MessageType.text =>
-      message.text.length > 80 ? '${message.text.substring(0, 80)}…' : message.text,
+      message.text.length > 80
+          ? '${message.text.substring(0, 80)}…'
+          : message.text,
     MessageType.image => '📷 Photo',
     MessageType.voice => '🎤 Voice message',
+    MessageType.gif => '🎞️ GIF',
+  };
+}
+
+/// Preview stored on a reply (`Message.replyToPreview`): the quoted
+/// message's text (trimmed) or a short label for media messages.
+String replyPreview(Message message) {
+  if (message.isDeleted) return 'This message was deleted';
+  return switch (message.type) {
+    MessageType.text =>
+      message.text.length > 60
+          ? '${message.text.substring(0, 60)}…'
+          : message.text,
+    MessageType.image => 'Photo',
+    MessageType.voice => 'Voice message',
+    MessageType.gif => 'GIF',
   };
 }

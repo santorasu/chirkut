@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:emoji_picker_flutter/emoji_picker_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -10,6 +11,8 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
 
 import '../../../../core/constants/app_constants.dart';
+import '../../../../core/providers/core_providers.dart';
+import '../../../../core/services/tenor_service.dart';
 import '../../../../core/utils/formatters.dart';
 import '../../../../core/widgets/user_avatar.dart';
 import '../../../auth/presentation/providers/auth_providers.dart';
@@ -18,13 +21,19 @@ import '../../../calls/presentation/providers/call_providers.dart';
 import '../../../calls/presentation/screens/direct_call_screen.dart';
 import '../../../users/domain/entities/user_profile.dart';
 import '../../../users/presentation/providers/user_providers.dart';
+import '../../domain/chat_helpers.dart';
 import '../../domain/entities/conversation.dart';
 import '../../domain/entities/message.dart';
+import '../../domain/repositories/chat_repository.dart';
 import '../providers/chat_providers.dart';
 import '../widgets/message_bubble.dart';
 
-/// One conversation: realtime messages, text/photo/voice composer,
-/// call buttons, and mark-as-read bookkeeping.
+/// Reactions offered in the message action sheet.
+const _reactionEmojis = ['❤️', '😂', '😮', '👍', '🙏', '😢'];
+
+/// One conversation: realtime messages, text/photo/voice/emoji/GIF
+/// composer, reply + reaction actions, call buttons, and mark-as-read
+/// bookkeeping.
 class ChatScreen extends ConsumerStatefulWidget {
   final String conversationId;
 
@@ -45,7 +54,22 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   DateTime? _recordStartedAt;
   Timer? _recordTimer;
 
+  /// The message currently being replied to, if any.
+  Message? _replyTo;
+  bool _showEmojiPanel = false;
+
   String get _myUid => ref.read(currentUidProvider) ?? '';
+
+  /// Reply snapshot for the next outgoing message.
+  ReplyInfo? get _replyInfo {
+    final target = _replyTo;
+    if (target == null) return null;
+    return (
+      replyToId: target.id,
+      replyToSenderName: target.senderName,
+      replyToPreview: replyPreview(target),
+    );
+  }
 
   @override
   void initState() {
@@ -82,13 +106,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final text = _textController.text.trim();
     if (text.isEmpty) return;
     final profile = ref.read(currentProfileProvider).valueOrNull;
+    final reply = _replyInfo;
     _textController.clear();
+    setState(() => _replyTo = null);
     try {
-      await ref.read(chatRepositoryProvider).sendText(
+      await ref
+          .read(chatRepositoryProvider)
+          .sendText(
             conversation: conversation,
             senderId: _myUid,
             senderName: profile?.name ?? '',
             text: text,
+            reply: reply,
           );
     } catch (_) {
       _showError('Could not send the message.');
@@ -109,18 +138,50 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     }
     if (picked == null || !mounted) return;
     final profile = ref.read(currentProfileProvider).valueOrNull;
-    setState(() => _sendingMedia = true);
+    final reply = _replyInfo;
+    setState(() {
+      _sendingMedia = true;
+      _replyTo = null;
+    });
     try {
-      await ref.read(chatRepositoryProvider).sendImage(
+      await ref
+          .read(chatRepositoryProvider)
+          .sendImage(
             conversation: conversation,
             senderId: _myUid,
             senderName: profile?.name ?? '',
             file: File(picked.path),
+            reply: reply,
           );
     } catch (_) {
       _showError('Could not send the photo.');
     } finally {
       if (mounted) setState(() => _sendingMedia = false);
+    }
+  }
+
+  Future<void> _sendGif(Conversation conversation) async {
+    final picked = await showModalBottomSheet<GifResult>(
+      context: context,
+      isScrollControlled: true,
+      builder: (context) => const _GifPickerSheet(),
+    );
+    if (picked == null || !mounted) return;
+    final profile = ref.read(currentProfileProvider).valueOrNull;
+    final reply = _replyInfo;
+    setState(() => _replyTo = null);
+    try {
+      await ref
+          .read(chatRepositoryProvider)
+          .sendGif(
+            conversation: conversation,
+            senderId: _myUid,
+            senderName: profile?.name ?? '',
+            gifUrl: picked.url,
+            reply: reply,
+          );
+    } catch (_) {
+      _showError('Could not send the GIF.');
     }
   }
 
@@ -164,8 +225,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     }
   }
 
-  Future<void> _finishRecording(Conversation conversation,
-      {required bool send}) async {
+  Future<void> _finishRecording(
+    Conversation conversation, {
+    required bool send,
+  }) async {
     _recordTimer?.cancel();
     String? path;
     try {
@@ -184,20 +247,97 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       return;
     }
     final profile = ref.read(currentProfileProvider).valueOrNull;
-    if (mounted) setState(() => _sendingMedia = true);
+    final reply = _replyInfo;
+    if (mounted) {
+      setState(() {
+        _sendingMedia = true;
+        _replyTo = null;
+      });
+    }
     try {
-      await ref.read(chatRepositoryProvider).sendVoice(
+      await ref
+          .read(chatRepositoryProvider)
+          .sendVoice(
             conversation: conversation,
             senderId: _myUid,
             senderName: profile?.name ?? '',
             file: File(path),
             durationMs: durationMs,
+            reply: reply,
           );
     } catch (_) {
       _showError('Could not send the voice message.');
     } finally {
       if (mounted) setState(() => _sendingMedia = false);
     }
+  }
+
+  // ---------------------------------------------------------------------
+  // Message actions (reply / react / delete)
+
+  Future<void> _toggleReaction(Message message, String emoji) async {
+    try {
+      await ref
+          .read(chatRepositoryProvider)
+          .toggleReaction(widget.conversationId, message.id, _myUid, emoji);
+    } catch (_) {
+      _showError('Could not react to the message.');
+    }
+  }
+
+  Future<void> _showMessageActions(Message message) async {
+    final mine = message.senderId == _myUid;
+    await showModalBottomSheet<void>(
+      context: context,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  for (final emoji in _reactionEmojis)
+                    InkWell(
+                      borderRadius: BorderRadius.circular(24),
+                      onTap: () {
+                        Navigator.of(sheetContext).pop();
+                        _toggleReaction(message, emoji);
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.all(6),
+                        child: Text(
+                          emoji,
+                          style: const TextStyle(fontSize: 28),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.reply),
+              title: const Text('Reply'),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                setState(() => _replyTo = message);
+              },
+            ),
+            if (mine)
+              ListTile(
+                leading: const Icon(Icons.delete_outline),
+                title: const Text('Delete'),
+                onTap: () {
+                  Navigator.of(sheetContext).pop();
+                  _deleteMessage(message);
+                },
+              ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _deleteMessage(Message message) async {
@@ -228,6 +368,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           .deleteMessage(widget.conversationId, message);
     } catch (_) {
       _showError('Could not delete the message.');
+    }
+  }
+
+  void _toggleEmojiPanel() {
+    setState(() => _showEmojiPanel = !_showEmojiPanel);
+    if (_showEmojiPanel) {
+      FocusScope.of(context).unfocus();
     }
   }
 
@@ -299,8 +446,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final conversation =
-        ref.watch(conversationProvider(widget.conversationId));
+    final conversation = ref.watch(conversationProvider(widget.conversationId));
     final messages = ref.watch(messagesProvider(widget.conversationId));
 
     // New incoming messages while this chat is open count as read.
@@ -346,7 +492,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                     messages: list,
                     myUid: _myUid,
                     isGroup: conv.isGroup,
-                    onDelete: _deleteMessage,
+                    onMessageActions: _showMessageActions,
+                    onToggleReaction: _toggleReaction,
                   ),
                 ),
               ),
@@ -355,13 +502,30 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 textController: _textController,
                 isRecording: _isRecording,
                 recordElapsed: _recordElapsed,
+                replyTo: _replyTo,
+                emojiPanelOpen: _showEmojiPanel,
+                onCancelReply: () => setState(() => _replyTo = null),
                 onSendText: () => _sendText(conv),
                 onAttachImage: () => _sendImage(conv),
+                onOpenGif: () => _sendGif(conv),
+                onToggleEmojiPanel: _toggleEmojiPanel,
+                onTextFieldTap: () {
+                  if (_showEmojiPanel) {
+                    setState(() => _showEmojiPanel = false);
+                  }
+                },
                 onStartRecording: _startRecording,
-                onCancelRecording: () =>
-                    _finishRecording(conv, send: false),
+                onCancelRecording: () => _finishRecording(conv, send: false),
                 onSendRecording: () => _finishRecording(conv, send: true),
               ),
+              if (_showEmojiPanel && !_isRecording)
+                EmojiPicker(
+                  textEditingController: _textController,
+                  config: const Config(
+                    height: 280,
+                    emojiViewConfig: EmojiViewConfig(columns: 8),
+                  ),
+                ),
             ],
           ),
         );
@@ -416,8 +580,11 @@ class _ChatHeader extends ConsumerWidget {
           CircleAvatar(
             radius: 18,
             backgroundColor: theme.colorScheme.primaryContainer,
-            child: Icon(Icons.group,
-                size: 18, color: theme.colorScheme.onPrimaryContainer),
+            child: Icon(
+              Icons.group,
+              size: 18,
+              color: theme.colorScheme.onPrimaryContainer,
+            ),
           ),
           const SizedBox(width: 10),
           Expanded(
@@ -451,10 +618,10 @@ class _ChatHeader extends ConsumerWidget {
     final subtitle = other == null
         ? ''
         : other.isOnline
-            ? 'Online'
-            : (other.lastSeen != null
-                ? Formatters.lastSeen(other.lastSeen!)
-                : 'Offline');
+        ? 'Online'
+        : (other.lastSeen != null
+              ? Formatters.lastSeen(other.lastSeen!)
+              : 'Offline');
     return Row(
       children: [
         UserAvatar(
@@ -533,13 +700,15 @@ class _MessageList extends StatelessWidget {
   final List<Message> messages;
   final String myUid;
   final bool isGroup;
-  final void Function(Message message) onDelete;
+  final void Function(Message message) onMessageActions;
+  final void Function(Message message, String emoji) onToggleReaction;
 
   const _MessageList({
     required this.messages,
     required this.myUid,
     required this.isGroup,
-    required this.onDelete,
+    required this.onMessageActions,
+    required this.onToggleReaction,
   });
 
   @override
@@ -555,16 +724,20 @@ class _MessageList extends StatelessWidget {
         ),
       );
     }
+    final byId = <String, Message>{for (final m in messages) m.id: m};
     return ListView.builder(
       reverse: true,
       padding: const EdgeInsets.symmetric(vertical: 8),
       itemCount: messages.length,
       itemBuilder: (context, index) {
         final message = messages[index];
-        final older =
-            index + 1 < messages.length ? messages[index + 1] : null;
-        final startsDay = older == null ||
+        final older = index + 1 < messages.length ? messages[index + 1] : null;
+        final startsDay =
+            older == null ||
             !Formatters.isSameDay(message.createdAt, older.createdAt);
+        final original = message.replyToId == null
+            ? null
+            : byId[message.replyToId];
         return Column(
           key: ValueKey(message.id),
           mainAxisSize: MainAxisSize.min,
@@ -573,10 +746,14 @@ class _MessageList extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
                 child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 4,
+                  ),
                   decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                    color: Theme.of(context)
+                        .colorScheme
+                        .surfaceContainerHighest,
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Text(
@@ -589,7 +766,10 @@ class _MessageList extends StatelessWidget {
               message: message,
               isMine: message.senderId == myUid,
               isGroup: isGroup,
-              onLongPress: () => onDelete(message),
+              myUid: myUid,
+              replyOriginalDeleted: original?.isDeleted ?? false,
+              onLongPress: () => onMessageActions(message),
+              onToggleReaction: (emoji) => onToggleReaction(message, emoji),
             ),
           ],
         );
@@ -598,15 +778,22 @@ class _MessageList extends StatelessWidget {
   }
 }
 
-/// Text input + photo button + mic/send. While recording, swaps to a
-/// recording bar with elapsed time, cancel and send.
+/// Text input + emoji/photo/GIF buttons + mic/send, with an optional
+/// reply preview bar on top. While recording, swaps to a recording bar
+/// with elapsed time, cancel and send.
 class _Composer extends StatelessWidget {
   final Conversation conversation;
   final TextEditingController textController;
   final bool isRecording;
   final Duration recordElapsed;
+  final Message? replyTo;
+  final bool emojiPanelOpen;
+  final VoidCallback onCancelReply;
   final VoidCallback onSendText;
   final VoidCallback onAttachImage;
+  final VoidCallback onOpenGif;
+  final VoidCallback onToggleEmojiPanel;
+  final VoidCallback onTextFieldTap;
   final VoidCallback onStartRecording;
   final VoidCallback onCancelRecording;
   final VoidCallback onSendRecording;
@@ -616,8 +803,14 @@ class _Composer extends StatelessWidget {
     required this.textController,
     required this.isRecording,
     required this.recordElapsed,
+    required this.replyTo,
+    required this.emojiPanelOpen,
+    required this.onCancelReply,
     required this.onSendText,
     required this.onAttachImage,
+    required this.onOpenGif,
+    required this.onToggleEmojiPanel,
+    required this.onTextFieldTap,
     required this.onStartRecording,
     required this.onCancelRecording,
     required this.onSendRecording,
@@ -639,7 +832,11 @@ class _Composer extends StatelessWidget {
                 tooltip: 'Cancel recording',
                 onPressed: onCancelRecording,
               ),
-              const Icon(Icons.fiber_manual_record, color: Colors.red, size: 14),
+              const Icon(
+                Icons.fiber_manual_record,
+                color: Colors.red,
+                size: 14,
+              ),
               const SizedBox(width: 6),
               Text(
                 Formatters.duration(recordElapsed),
@@ -659,53 +856,255 @@ class _Composer extends StatelessWidget {
     }
     return SafeArea(
       top: false,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            IconButton(
-              icon: const Icon(Icons.photo_outlined),
-              tooltip: 'Send a photo',
-              onPressed: onAttachImage,
-            ),
-            Expanded(
-              child: TextField(
-                controller: textController,
-                minLines: 1,
-                maxLines: 5,
-                textCapitalization: TextCapitalization.sentences,
-                decoration: const InputDecoration(
-                  hintText: 'Write a chirkut…',
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.all(Radius.circular(24)),
-                  ),
-                  contentPadding:
-                      EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (replyTo != null)
+            Container(
+              margin: const EdgeInsets.fromLTRB(8, 8, 8, 0),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(12),
+                border: Border(
+                  left: BorderSide(color: theme.colorScheme.primary, width: 3),
                 ),
-                onSubmitted: (_) => onSendText(),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.reply, size: 18, color: theme.colorScheme.primary),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          replyTo!.senderName,
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: theme.colorScheme.primary,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        Text(
+                          replyPreview(replyTo!),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close, size: 18),
+                    tooltip: 'Cancel reply',
+                    onPressed: onCancelReply,
+                  ),
+                ],
               ),
             ),
-            const SizedBox(width: 4),
-            ValueListenableBuilder<TextEditingValue>(
-              valueListenable: textController,
-              builder: (context, value, _) {
-                final hasText = value.text.trim().isNotEmpty;
-                return hasText
-                    ? IconButton.filled(
-                        icon: const Icon(Icons.send),
-                        tooltip: 'Send',
-                        onPressed: onSendText,
-                      )
-                    : IconButton.filled(
-                        icon: const Icon(Icons.mic),
-                        tooltip: 'Record a voice message',
-                        onPressed: onStartRecording,
-                      );
-              },
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                IconButton(
+                  icon: Icon(
+                    emojiPanelOpen
+                        ? Icons.keyboard_alt_outlined
+                        : Icons.emoji_emotions_outlined,
+                  ),
+                  tooltip: 'Emoji',
+                  onPressed: onToggleEmojiPanel,
+                ),
+                IconButton(
+                  icon: const Icon(Icons.photo_outlined),
+                  tooltip: 'Send a photo',
+                  onPressed: onAttachImage,
+                ),
+                Expanded(
+                  child: TextField(
+                    controller: textController,
+                    minLines: 1,
+                    maxLines: 5,
+                    textCapitalization: TextCapitalization.sentences,
+                    decoration: const InputDecoration(
+                      hintText: 'Write a chirkut…',
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.all(Radius.circular(24)),
+                      ),
+                      contentPadding: EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 10,
+                      ),
+                    ),
+                    onTap: onTextFieldTap,
+                    onSubmitted: (_) => onSendText(),
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.gif_box_outlined),
+                  tooltip: 'Send a GIF',
+                  onPressed: onOpenGif,
+                ),
+                ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: textController,
+                  builder: (context, value, _) {
+                    final hasText = value.text.trim().isNotEmpty;
+                    return hasText
+                        ? IconButton.filled(
+                            icon: const Icon(Icons.send),
+                            tooltip: 'Send',
+                            onPressed: onSendText,
+                          )
+                        : IconButton.filled(
+                            icon: const Icon(Icons.mic),
+                            tooltip: 'Record a voice message',
+                            onPressed: onStartRecording,
+                          );
+                  },
+                ),
+              ],
             ),
-          ],
-        ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// GIF search sheet (Tenor). Pops with the chosen [GifResult], or null.
+/// Without a Tenor API key configured it shows a short note instead.
+class _GifPickerSheet extends ConsumerStatefulWidget {
+  const _GifPickerSheet();
+
+  @override
+  ConsumerState<_GifPickerSheet> createState() => _GifPickerSheetState();
+}
+
+class _GifPickerSheetState extends ConsumerState<_GifPickerSheet> {
+  final _searchController = TextEditingController();
+  Future<List<GifResult>>? _results;
+
+  @override
+  void initState() {
+    super.initState();
+    if (TenorService.isConfigured) {
+      _results = ref.read(tenorServiceProvider).featured();
+    }
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  void _search(String query) {
+    setState(() {
+      _results = query.trim().isEmpty
+          ? ref.read(tenorServiceProvider).featured()
+          : ref.read(tenorServiceProvider).search(query);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return SizedBox(
+      height: MediaQuery.sizeOf(context).height * 0.72,
+      child: Column(
+        children: [
+          const SizedBox(height: 8),
+          Container(
+            width: 40,
+            height: 4,
+            decoration: BoxDecoration(
+              color: theme.colorScheme.outlineVariant,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+            child: TextField(
+              controller: _searchController,
+              textInputAction: TextInputAction.search,
+              decoration: const InputDecoration(
+                hintText: 'Search GIFs (Tenor)',
+                prefixIcon: Icon(Icons.search),
+              ),
+              onSubmitted: _search,
+            ),
+          ),
+          Expanded(
+            child: !TenorService.isConfigured
+                ? const Center(
+                    child: Padding(
+                      padding: EdgeInsets.all(24),
+                      child: Text(
+                        'GIF search needs a free Tenor API key.\n'
+                        'Add one in lib/core/config/gif_config.dart '
+                        '(see the comment there) and restart the app.',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  )
+                : FutureBuilder<List<GifResult>>(
+                    future: _results,
+                    builder: (context, snapshot) {
+                      if (snapshot.connectionState == ConnectionState.waiting) {
+                        return const Center(child: CircularProgressIndicator());
+                      }
+                      if (snapshot.hasError) {
+                        return const Center(
+                          child: Padding(
+                            padding: EdgeInsets.all(24),
+                            child: Text(
+                              'Could not load GIFs. Check your connection '
+                              'and try again.',
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
+                        );
+                      }
+                      final gifs = snapshot.data ?? const [];
+                      if (gifs.isEmpty) {
+                        return const Center(child: Text('No GIFs found.'));
+                      }
+                      return GridView.builder(
+                        padding: const EdgeInsets.all(8),
+                        gridDelegate:
+                            const SliverGridDelegateWithFixedCrossAxisCount(
+                              crossAxisCount: 3,
+                              crossAxisSpacing: 6,
+                              mainAxisSpacing: 6,
+                            ),
+                        itemCount: gifs.length,
+                        itemBuilder: (context, index) {
+                          final gif = gifs[index];
+                          return GestureDetector(
+                            onTap: () => Navigator.of(context).pop(gif),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(8),
+                              child: Image.network(
+                                gif.previewUrl,
+                                fit: BoxFit.cover,
+                                errorBuilder: (context, _, _) => Container(
+                                  color:
+                                      theme.colorScheme.surfaceContainerHighest,
+                                  child: const Icon(
+                                    Icons.broken_image_outlined,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      );
+                    },
+                  ),
+          ),
+        ],
       ),
     );
   }

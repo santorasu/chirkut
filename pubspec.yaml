@@ -69,6 +69,10 @@ dependencies:
 
   # Material 3 UI library (Flutter 3.47+ decoupled package)
   material_ui: ^1.12.0
+  firebase_messaging: ^17.1.0
+  flutter_local_notifications: ^23.0.4
+  emoji_picker_flutter: ^4.5.4
+  googleapis_auth: ^2.4.0
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -90,6 +94,14 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+
+  # The whole assets/ folder is bundled. It holds the FCM service
+  # account template; the real `fcm_service_account.json` is gitignored
+  # and only exists on a developer's machine (see README → "Push
+  # notifications"). PushService loads it via rootBundle and skips
+  # sending silently when it is absent.
+  assets:
+    - assets/
 
   # To add assets to your application, add an assets section, like this:
   # assets:

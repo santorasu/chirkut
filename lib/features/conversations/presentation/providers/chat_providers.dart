@@ -11,6 +11,7 @@ final chatRepositoryProvider = Provider<ChatRepository>((ref) {
   return FirestoreChatRepository(
     ref.watch(firestoreProvider),
     ref.watch(mediaUploadServiceProvider),
+    ref.watch(pushServiceProvider),
   );
 });
 
@@ -22,14 +23,18 @@ final conversationsProvider = StreamProvider<List<Conversation>>((ref) {
 });
 
 /// One conversation, live.
-final conversationProvider =
-    StreamProvider.family<Conversation?, String>((ref, conversationId) {
+final conversationProvider = StreamProvider.family<Conversation?, String>((
+  ref,
+  conversationId,
+) {
   return ref.watch(chatRepositoryProvider).watchConversation(conversationId);
 });
 
 /// Messages of one conversation, newest first.
-final messagesProvider =
-    StreamProvider.family<List<Message>, String>((ref, conversationId) {
+final messagesProvider = StreamProvider.family<List<Message>, String>((
+  ref,
+  conversationId,
+) {
   return ref.watch(chatRepositoryProvider).watchMessages(conversationId);
 });
 

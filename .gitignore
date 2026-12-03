@@ -48,3 +48,7 @@ app.*.map.json
 .widget_preview/
 config.bat
 node_modules
+
+# FCM service-account key for push sending — NEVER commit (repo is public).
+# See README → "Push notifications" for how to create it locally.
+assets/fcm_service_account.json

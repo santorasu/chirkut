@@ -8,17 +8,18 @@ import '../../../conversations/presentation/providers/chat_providers.dart';
 import '../../domain/entities/user_profile.dart';
 import '../providers/user_providers.dart';
 
-final _userSearchProvider =
-    FutureProvider.family<List<UserProfile>, String>((ref, query) async {
+final _userSearchProvider = FutureProvider.family<List<UserProfile>, String>((
+  ref,
+  query,
+) async {
   final uid = ref.watch(currentUidProvider);
   if (uid == null) return const [];
-  return ref
-      .watch(userRepositoryProvider)
-      .searchUsers(query, excludeUid: uid);
+  return ref.watch(userRepositoryProvider).searchUsers(query, excludeUid: uid);
 });
 
-/// Directory of all Chirkut users. Search by name or email, tap a person
-/// to open (or start) the 1-1 conversation with them.
+/// Directory of all Chirkut users (the "People" tab). Search by name
+/// or email, tap a person to open (or start) the 1-1 conversation with
+/// them.
 class UsersDirectoryScreen extends ConsumerStatefulWidget {
   const UsersDirectoryScreen({super.key});
 
@@ -43,10 +44,9 @@ class _UsersDirectoryScreenState extends ConsumerState<UsersDirectoryScreen> {
     if (myUid == null || _opening) return;
     setState(() => _opening = true);
     try {
-      final id = await ref.read(chatRepositoryProvider).openDirectConversation(
-            myUid: myUid,
-            otherUid: other.uid,
-          );
+      final id = await ref
+          .read(chatRepositoryProvider)
+          .openDirectConversation(myUid: myUid, otherUid: other.uid);
       if (mounted) context.push('/chats/$id');
     } catch (_) {
       if (mounted) {
@@ -63,7 +63,7 @@ class _UsersDirectoryScreenState extends ConsumerState<UsersDirectoryScreen> {
   Widget build(BuildContext context) {
     final results = ref.watch(_userSearchProvider(_query));
     return Scaffold(
-      appBar: AppBar(title: const Text('New chat')),
+      appBar: AppBar(title: const Text('People')),
       body: Column(
         children: [
           Padding(
@@ -90,9 +90,8 @@ class _UsersDirectoryScreenState extends ConsumerState<UsersDirectoryScreen> {
           Expanded(
             child: results.when(
               loading: () => const Center(child: CircularProgressIndicator()),
-              error: (error, _) => Center(
-                child: Text('Something went wrong: $error'),
-              ),
+              error: (error, _) =>
+                  Center(child: Text('Something went wrong: $error')),
               data: (users) {
                 if (users.isEmpty) {
                   return const Center(

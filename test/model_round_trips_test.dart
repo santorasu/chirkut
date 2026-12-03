@@ -125,6 +125,76 @@ void main() {
       expect(restored.type, MessageType.text);
       expect(restored.status, MessageStatus.sent);
     });
+
+    test('reply fields round-trip', () {
+      final message = Message(
+        id: 'm4',
+        senderId: 'b',
+        senderName: 'Imran',
+        type: MessageType.text,
+        text: 'yes, exactly!',
+        replyToId: 'm1',
+        replyToSenderName: 'Santo',
+        replyToPreview: 'hello there',
+        createdAt: DateTime(2026, 12, 1, 10, 20),
+      );
+
+      final restored = Message.fromMap('m4', message.toMap());
+
+      expect(restored, message);
+      expect(restored.isReply, isTrue);
+      expect(restored.replyToId, 'm1');
+      expect(restored.replyToSenderName, 'Santo');
+      expect(restored.replyToPreview, 'hello there');
+    });
+
+    test('reactions round-trip', () {
+      final message = Message(
+        id: 'm5',
+        senderId: 'a',
+        senderName: 'Santo',
+        type: MessageType.text,
+        text: 'big news',
+        reactions: const {'b': '❤️', 'c': '😂'},
+        createdAt: DateTime(2026, 12, 1, 10, 25),
+      );
+
+      final restored = Message.fromMap('m5', message.toMap());
+
+      expect(restored.reactions, {'b': '❤️', 'c': '😂'});
+      expect(restored.toMap()['reactions'], {'b': '❤️', 'c': '😂'});
+    });
+
+    test('gif message round-trips', () {
+      final message = Message(
+        id: 'm6',
+        senderId: 'a',
+        senderName: 'Santo',
+        type: MessageType.gif,
+        mediaUrl: 'https://media.tenor.com/example.gif',
+        createdAt: DateTime(2026, 12, 1, 10, 30),
+      );
+
+      final restored = Message.fromMap('m6', message.toMap());
+
+      expect(restored, message);
+      expect(restored.type, MessageType.gif);
+      expect(restored.mediaUrl, 'https://media.tenor.com/example.gif');
+    });
+
+    test('old documents without reply/reaction fields still parse', () {
+      final restored = Message.fromMap('m7', <String, dynamic>{
+        'senderId': 'a',
+        'senderName': 'Santo',
+        'type': 'text',
+        'text': 'from an older app version',
+      });
+      expect(restored.isReply, isFalse);
+      expect(restored.replyToId, isNull);
+      expect(restored.replyToSenderName, isNull);
+      expect(restored.replyToPreview, isNull);
+      expect(restored.reactions, isEmpty);
+    });
   });
 
   group('CallSession', () {

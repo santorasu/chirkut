@@ -1,12 +1,14 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../../core/providers/core_providers.dart';
 import '../../../../core/utils/formatters.dart';
 import '../../../../core/widgets/user_avatar.dart';
 import '../../../auth/presentation/providers/auth_providers.dart';
 import '../providers/user_providers.dart';
 
-/// The signed-in user's own profile, with sign-out.
+/// The signed-in user's own profile and app settings (the "Settings"
+/// tab), with sign-out.
 class ProfileScreen extends ConsumerWidget {
   const ProfileScreen({super.key});
 
@@ -14,9 +16,9 @@ class ProfileScreen extends ConsumerWidget {
     final uid = ref.read(currentUidProvider);
     if (uid != null) {
       try {
-        await ref
-            .read(userRepositoryProvider)
-            .setPresence(uid, online: false);
+        // Stop pushes to this device before the session ends.
+        await ref.read(pushServiceProvider).removeCurrentToken(uid);
+        await ref.read(userRepositoryProvider).setPresence(uid, online: false);
       } catch (_) {
         // Best effort — sign out anyway.
       }
@@ -30,10 +32,11 @@ class ProfileScreen extends ConsumerWidget {
     final theme = Theme.of(context);
     final profile = ref.watch(currentProfileProvider);
     return Scaffold(
-      appBar: AppBar(title: const Text('Profile')),
+      appBar: AppBar(title: const Text('Settings')),
       body: profile.when(
         loading: () => const Center(child: CircularProgressIndicator()),
-        error: (error, _) => Center(child: Text('Something went wrong: $error')),
+        error: (error, _) =>
+            Center(child: Text('Something went wrong: $error')),
         data: (user) {
           if (user == null) {
             return const Center(child: Text('No profile found.'));
@@ -67,8 +70,8 @@ class ProfileScreen extends ConsumerWidget {
                 user.isOnline
                     ? 'Online now'
                     : (user.lastSeen != null
-                        ? Formatters.lastSeen(user.lastSeen!)
-                        : 'Offline'),
+                          ? Formatters.lastSeen(user.lastSeen!)
+                          : 'Offline'),
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodySmall,
               ),

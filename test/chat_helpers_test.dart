@@ -12,10 +12,7 @@ void main() {
     });
 
     test('sorts the uids and prefixes the id', () {
-      expect(
-        directConversationId('zzz', 'aaa'),
-        'direct_aaa_zzz',
-      );
+      expect(directConversationId('zzz', 'aaa'), 'direct_aaa_zzz');
     });
 
     test('different pairs give different ids', () {
@@ -82,11 +79,49 @@ void main() {
         messagePreview(message(type: MessageType.voice)),
         '🎤 Voice message',
       );
+      expect(messagePreview(message(type: MessageType.gif)), '🎞️ GIF');
     });
 
     test('deleted wins over everything', () {
       expect(
         messagePreview(message(text: 'secret', isDeleted: true)),
+        'This message was deleted',
+      );
+    });
+  });
+
+  group('replyPreview', () {
+    Message message({
+      MessageType type = MessageType.text,
+      String text = '',
+      bool isDeleted = false,
+    }) {
+      return Message(
+        id: 'm',
+        senderId: 'a',
+        senderName: 'A',
+        type: type,
+        text: text,
+        isDeleted: isDeleted,
+        createdAt: DateTime(2026, 12, 1),
+      );
+    }
+
+    test('text passes through, long text is truncated at 60', () {
+      expect(replyPreview(message(text: 'short')), 'short');
+      final long = replyPreview(message(text: 'y' * 100));
+      expect(long.length, 61); // 60 chars + ellipsis
+    });
+
+    test('media messages get plain labels', () {
+      expect(replyPreview(message(type: MessageType.image)), 'Photo');
+      expect(replyPreview(message(type: MessageType.voice)), 'Voice message');
+      expect(replyPreview(message(type: MessageType.gif)), 'GIF');
+    });
+
+    test('deleted originals read as deleted', () {
+      expect(
+        replyPreview(message(text: 'gone', isDeleted: true)),
         'This message was deleted',
       );
     });
